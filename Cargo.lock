@@ -1503,7 +1503,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vm-attest"
 version = "0.1.0"
-source = "git+https://github.com/oxidecomputer/vm-attest#a8e8df277efe6484a792b73c1c458629f45d14ff"
+source = "git+https://github.com/oxidecomputer/vm-attest?rev=a8e8df277efe6484a792b73c1c458629f45d14ff#a8e8df277efe6484a792b73c1c458629f45d14ff"
 dependencies = [
  "anyhow",
  "attest-data",

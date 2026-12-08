@@ -74,7 +74,7 @@ fn main() -> Result<()> {
 
             let challenge_listener = TcpListener::bind(&args.address)
                 .context("bind to TCP socket")?;
-            debug!("Listening on TCP address{:?}", &args.address);
+            debug!("Listening on TCP address{:?}", args.address);
 
             let server =
                 VmInstanceTcpServer::new(challenge_listener, vm_instance_rot);
@@ -107,10 +107,10 @@ fn main() -> Result<()> {
             debug!("creating VmInstanceRotVsockClient from VsockStream");
             let vm_instance_rot = VmInstanceRotVsockClient::new(stream);
 
-            debug!("binding to address: {}", &args.address);
+            debug!("binding to address: {}", args.address);
             let challenge_listener = TcpListener::bind(&args.address)
                 .context("bind to TCP socket")?;
-            debug!("Listening on TCP address{:?}", &args.address);
+            debug!("Listening on TCP address{:?}", args.address);
 
             let server =
                 VmInstanceTcpServer::new(challenge_listener, vm_instance_rot);

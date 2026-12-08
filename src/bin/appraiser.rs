@@ -333,8 +333,8 @@ fn main() -> Result<()> {
         // pass it to the appraisal function.
         Backend::VmInstance { address } => {
             let stream = TcpStream::connect(&address)
-                .with_context(|| format!("tcp stream connect: {}", &address))?;
-            debug!("connected to server: {}", &address);
+                .with_context(|| format!("tcp stream connect: {}", address))?;
+            debug!("connected to server: {}", address);
 
             let mut vm_instance = VmInstanceTcp::new(stream);
             // send Nonce to server

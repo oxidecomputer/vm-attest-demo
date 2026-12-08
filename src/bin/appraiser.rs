@@ -219,6 +219,16 @@ fn main() -> Result<()> {
         .filter_level(args.verbose.log_level_filter())
         .init();
 
+    if let Some(ref w) = args.work_dir {
+        info!("got --work-dir: {}", w.display());
+        if !w.exists() {
+            return Err(anyhow!("work-dir doesn't exist: {}", w.display()));
+        }
+        if !w.is_dir() {
+            return Err(anyhow!("work-dir isn't a directory: {}", w.display()));
+        }
+    }
+
     // load reference integrity measurements from CORIMs
     let mut corims = Vec::new();
     for corim in &args.reference_measurements {
@@ -342,6 +352,16 @@ fn main() -> Result<()> {
             let attested_data = vm_instance
                 .attest_data(&nonce)
                 .context("get attested data")?;
+
+            if let Some(ref w) = args.work_dir {
+                let path = w.join("attested-data.json");
+                let json = serde_json::to_string(&attested_data).context(
+                    "Serialize AttestedData from VmInstance to JSON",
+                )?;
+                fs::write(&path, json.as_bytes()).with_context(|| {
+                    format!("write AttestedData as JSON to: {}", path.display())
+                })?;
+            }
 
             // reconstruct the qualifying data created by the vm instance
             let mut qualifying_data = Sha256::new();

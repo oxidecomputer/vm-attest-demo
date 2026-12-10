@@ -4,12 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0.102"
-attest-data.git = "https://github.com/oxidecomputer/dice-util"
+anyhow = "1.0.105"
+attest-data = { git = "https://github.com/oxidecomputer/dice-util", rev = "fb090afdd7d153bd32f6bdc79706ef86f132f83e" }
 clap = { version = "4.6.0", features = ["derive"] }
 clap-verbosity = "2.1.0"
 const-oid = { version = "0.9.5", features = ["db"] }
-dice-verifier = { git = "https://github.com/oxidecomputer/dice-util", features = ["ipcc", "mock"] }
+dice-verifier = { git = "https://github.com/oxidecomputer/dice-util", rev = "fb090afdd7d153bd32f6bdc79706ef86f132f83e" }
+helios-rot = { git = "https://github.com/oxidecomputer/helios-rot", rev = "569ec783164c40cbe3873333f127a31e4e83611d" }
+oxide-rot =  { git = "https://github.com/oxidecomputer/dice-util", rev = "fb090afdd7d153bd32f6bdc79706ef86f132f83e", features = ["ipcc", "mock"] }
 env_logger = "0.11.9"
 hubpack = "0.1.2"
 libc = "0.2.183"
@@ -18,6 +20,7 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 sha2 = "0.10.9"
 thiserror = "2.0.18"
-vm-attest = { git = "https://github.com/oxidecomputer/vm-attest", rev = "a8e8df277efe6484a792b73c1c458629f45d14ff" }
+tokio = { version = "1", features = ["full"] }
+vm-attest = { git = "https://github.com/oxidecomputer/vm-attest", rev = "4490f4d2b2f7c1411255ccd366c971e814df6e01" }
 vsock = "0.5.3"
 x509-cert = "0.2.5"

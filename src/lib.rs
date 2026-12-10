@@ -10,7 +10,7 @@ use std::{
     net::{TcpListener, TcpStream},
 };
 
-use vm_attest::{QualifyingData, VmInstanceAttestation, VmInstanceAttester};
+use vm_attest::{QualifyingData, types_v1, types_v2};
 
 /// the maximum length of a message that we'll accept from clients
 const MAX_LINE_LENGTH: usize = 1024;
@@ -24,17 +24,38 @@ pub use socket::{
 mod vsock;
 pub use vsock::{VmInstanceRotVsockClient, VmInstanceRotVsockServer};
 
+#[derive(Debug, Deserialize, Serialize)]
+pub enum VmInstanceAttestDataRequest {
+    Attest(QualifyingData),
+    Attest2(QualifyingData),
+}
+
 /// This enumeration represents the response message sent from one of the
 /// `VmInstanceTcpServer`
 #[derive(Debug, Deserialize, Serialize)]
 pub enum VmInstanceAttestDataResponse {
-    Attestation(AttestedData),
+    Attest(AttestedData),
+    Attest2(AttestedData2),
     Error(String),
+}
+
+pub trait VmInstanceClient {
+    type Error: std::error::Error + std::fmt::Debug;
+
+    fn attest(
+        &self,
+        qualifying_data: &QualifyingData,
+    ) -> Result<types_v1::VmInstanceAttestation, Self::Error>;
+
+    fn attest2(
+        &self,
+        qualifying_data: &QualifyingData,
+    ) -> Result<types_v2::VmInstanceAttestation, Self::Error>;
 }
 
 /// Possible errors from `VmInstanceAttestSocketServer::run`
 #[derive(Debug, thiserror::Error)]
-pub enum VmInstanceTcpServerError<T: VmInstanceAttester> {
+pub enum VmInstanceTcpServerError<T: VmInstanceClient> {
     #[error("failed to deserialize QualifyingData request from JSON")]
     Request(serde_json::Error),
 
@@ -45,7 +66,7 @@ pub enum VmInstanceTcpServerError<T: VmInstanceAttester> {
     Socket(#[from] std::io::Error),
 
     #[error("error from the underlying VmInstanceRot")]
-    VmInstanceRotError(<T as VmInstanceAttester>::Error),
+    VmInstanceRotError(<T as VmInstanceClient>::Error),
 }
 
 /// This type exposes a notional interface that a VM instance may expose. This
@@ -55,12 +76,12 @@ pub enum VmInstanceTcpServerError<T: VmInstanceAttester> {
 /// the caller in a data structure that includes the generated data for use
 /// in the appraisal process.
 #[derive(Debug)]
-pub struct VmInstanceTcpServer<T: VmInstanceAttester> {
+pub struct VmInstanceTcpServer<T: VmInstanceClient> {
     challenge_listener: TcpListener,
     vm_instance_rot: T,
 }
 
-impl<T: VmInstanceAttester> VmInstanceTcpServer<T> {
+impl<T: VmInstanceClient> VmInstanceTcpServer<T> {
     pub fn new(challenge_listener: TcpListener, vm_instance_rot: T) -> Self {
         Self {
             challenge_listener,
@@ -103,10 +124,14 @@ impl<T: VmInstanceAttester> VmInstanceTcpServer<T> {
                 }
 
                 debug!("qualifying data received: {msg}");
-                let result: Result<QualifyingData, serde_json::Error> =
-                    serde_json::from_str(&msg);
-                let qdata_in = match result {
-                    Ok(q) => q,
+                // the 'appraiser' sends only `QualifyingData` when we need
+                // it to send a `VmInstanceAttestDataRequest`
+                let result: Result<
+                    VmInstanceAttestDataRequest,
+                    serde_json::Error,
+                > = serde_json::from_str(&msg);
+                let req = match result {
+                    Ok(r) => r,
                     Err(e) => {
                         let response =
                             VmInstanceAttestDataResponse::Error(e.to_string());
@@ -120,7 +145,11 @@ impl<T: VmInstanceAttester> VmInstanceTcpServer<T> {
                         return Err(VmInstanceTcpServerError::Request(e));
                     }
                 };
-                debug!("qualifying data decoded: {qdata_in:?}");
+                debug!("VmInstanceAttestDataRequest decoded: {req:?}");
+                let qdata = match req {
+                    VmInstanceAttestDataRequest::Attest(ref q) => q,
+                    VmInstanceAttestDataRequest::Attest2(ref q) => q,
+                };
 
                 //   - generate `public_key`
                 let data = vec![1, 2, 3, 4];
@@ -129,43 +158,91 @@ impl<T: VmInstanceAttester> VmInstanceTcpServer<T> {
                 // qualifying data from the caller combined with the data
                 // we've generated locally
                 let mut qdata_out = Sha256::new();
-                qdata_out.update(qdata_in);
+                qdata_out.update(qdata);
                 qdata_out.update(&data);
                 let qdata_out = QualifyingData::from(Into::<[u8; 32]>::into(
                     qdata_out.finalize(),
                 ));
 
-                // get `attestation` from a `VmInstanceAttester` by passing the
-                // qualifying data generated above
-                let attestation = match self.vm_instance_rot.attest(&qdata_out)
-                {
-                    Ok(a) => a,
-                    Err(e) => {
+                let response = match req {
+                    VmInstanceAttestDataRequest::Attest(_) => {
+                        // get `attestation` from a `VmInstanceClient` by passing the
+                        // qualifying data generated above
+                        let attestation = match self
+                            .vm_instance_rot
+                            .attest(&qdata_out)
+                        {
+                            Ok(a) => a,
+                            Err(e) => {
+                                let response =
+                                    VmInstanceAttestDataResponse::Error(
+                                        e.to_string(),
+                                    );
+                                let mut response =
+                                    serde_json::to_string(&response)?;
+                                response.push('\n');
+                                debug!("sending error response: {response}");
+                                reader
+                                    .get_mut()
+                                    .get_mut()
+                                    .write_all(response.as_bytes())?;
+                                return Err(
+                                    VmInstanceTcpServerError::VmInstanceRotError(e),
+                                );
+                            }
+                        };
+
+                        let attested_data = AttestedData { attestation, data };
+
                         let response =
-                            VmInstanceAttestDataResponse::Error(e.to_string());
+                            VmInstanceAttestDataResponse::Attest(attested_data);
+
+                        //   - return `attestation` + `public_key`
                         let mut response = serde_json::to_string(&response)?;
                         response.push('\n');
-                        debug!("sending error response: {response}");
-                        reader
-                            .get_mut()
-                            .get_mut()
-                            .write_all(response.as_bytes())?;
-                        return Err(
-                            VmInstanceTcpServerError::VmInstanceRotError(e),
+                        response
+                    }
+                    VmInstanceAttestDataRequest::Attest2(_) => {
+                        // get `attestation` from a `VmInstanceClient` by passing the
+                        // qualifying data generated above
+                        let attestation = match self
+                            .vm_instance_rot
+                            .attest2(&qdata_out)
+                        {
+                            Ok(a) => a,
+                            Err(e) => {
+                                let response =
+                                    VmInstanceAttestDataResponse::Error(
+                                        e.to_string(),
+                                    );
+                                let mut response =
+                                    serde_json::to_string(&response)?;
+                                response.push('\n');
+                                debug!("sending error response: {response}");
+                                reader
+                                    .get_mut()
+                                    .get_mut()
+                                    .write_all(response.as_bytes())?;
+                                return Err(
+                                    VmInstanceTcpServerError::VmInstanceRotError(e),
+                                );
+                            }
+                        };
+
+                        let attested_data = AttestedData2 { attestation, data };
+
+                        let response = VmInstanceAttestDataResponse::Attest2(
+                            attested_data,
                         );
+
+                        //   - return `attestation` + `public_key`
+                        let mut response = serde_json::to_string(&response)?;
+                        response.push('\n');
+                        response
                     }
                 };
 
-                let attested_data = AttestedData { attestation, data };
-
-                let response =
-                    VmInstanceAttestDataResponse::Attestation(attested_data);
-
-                //   - return `attestation` + `public_key`
-                let mut response = serde_json::to_string(&response)?;
-                response.push('\n');
-
-                debug!("sending response: {response}");
+                debug!("sending response: {response:?}");
                 reader.get_mut().get_mut().write_all(response.as_bytes())?;
                 msg.clear();
             }
@@ -177,13 +254,22 @@ impl<T: VmInstanceAttester> VmInstanceTcpServer<T> {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct AttestedData {
-    pub attestation: VmInstanceAttestation,
+    pub attestation: types_v1::VmInstanceAttestation,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct AttestedData2 {
+    pub attestation: types_v2::VmInstanceAttestation,
     pub data: Vec<u8>,
 }
 
 /// Possible errors from `VmInstanceAttestSocketServer::run`
 #[derive(Debug, thiserror::Error)]
 pub enum VmInstanceTcpError {
+    #[error("Received unexpected response from server")]
+    BadResponse,
+
     #[error("error converting type with serde")]
     Serialization(#[from] serde_json::Error),
 
@@ -205,27 +291,57 @@ impl VmInstanceTcp {
         Self { stream }
     }
 
+    fn send_and_recv(
+        &mut self,
+        req: &VmInstanceAttestDataRequest,
+    ) -> Result<VmInstanceAttestDataResponse, VmInstanceTcpError> {
+        // we only send `QualifyingData` when we should be sending a `VmInstanceAttestationRequest`
+        let mut msg = serde_json::to_string(req)?;
+        msg.push('\n');
+        self.stream.write_all(msg.as_bytes())?;
+        debug!("VmInstanceAttestDataRequest sent: {msg}");
+
+        // get back struct w/ attestation + public key
+        let mut reader = BufReader::new(&self.stream);
+        let mut response = String::new();
+        reader.read_line(&mut response)?;
+        debug!("got attesetd data: {response}");
+
+        //let resp: VmInstanceAttestDataResponse = serde_json::from_str(&response)?;
+        //Ok(resp)
+        Ok(serde_json::from_str(&response)?)
+    }
+
     /// Send a nonce / `QualifyingData` to the `VmInstanceTcpServer`, get back
     /// an `AttestedData` that we deserialize from JSON.
     pub fn attest_data(
         &mut self,
         qdata: &QualifyingData,
     ) -> Result<AttestedData, VmInstanceTcpError> {
-        let mut qdata = serde_json::to_string(&qdata)?;
-        qdata.push('\n');
-        self.stream.write_all(qdata.as_bytes())?;
-        debug!("qualifying data sent: {qdata}");
+        let req = VmInstanceAttestDataRequest::Attest(qdata.clone());
+        match self.send_and_recv(&req)? {
+            VmInstanceAttestDataResponse::Attest(a) => Ok(a),
+            VmInstanceAttestDataResponse::Attest2(_) => {
+                Err(VmInstanceTcpError::BadResponse)
+            }
+            VmInstanceAttestDataResponse::Error(e) => {
+                Err(VmInstanceTcpError::VmInstance(e))
+            }
+        }
+    }
 
-        // get back struct w/ attestation + public key
-        let mut reader = BufReader::new(&self.stream);
-        let mut response = String::new();
-        reader.read_line(&mut response)?;
-        debug!("got attesetd key: {response}");
-
-        let response: VmInstanceAttestDataResponse =
-            serde_json::from_str(&response)?;
-        match response {
-            VmInstanceAttestDataResponse::Attestation(a) => Ok(a),
+    /// Send a nonce / `QualifyingData` to the `VmInstanceTcpServer`, get back
+    /// an `AttestedData` that we deserialize from JSON.
+    pub fn attest_data2(
+        &mut self,
+        qdata: &QualifyingData,
+    ) -> Result<AttestedData2, VmInstanceTcpError> {
+        let req = VmInstanceAttestDataRequest::Attest2(qdata.clone());
+        match self.send_and_recv(&req)? {
+            VmInstanceAttestDataResponse::Attest(_) => {
+                Err(VmInstanceTcpError::BadResponse)
+            }
+            VmInstanceAttestDataResponse::Attest2(a) => Ok(a),
             VmInstanceAttestDataResponse::Error(e) => {
                 Err(VmInstanceTcpError::VmInstance(e))
             }

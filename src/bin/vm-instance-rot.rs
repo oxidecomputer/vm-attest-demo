@@ -5,8 +5,9 @@
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
 use clap_verbosity::{InfoLevel, Verbosity};
-use dice_verifier::AttestMock as OxAttestMock;
+use helios_rot::HeliosRotMock;
 use log::debug;
+use oxide_rot::OxideRotMock;
 use std::{fs, os::unix::net::UnixListener, path::PathBuf};
 use vsock::{VsockAddr, VsockListener};
 
@@ -39,17 +40,25 @@ struct Args {
     #[command(flatten)]
     verbose: Verbosity<InfoLevel>,
 
-    /// The root certificate(s) used for verifying cert chains from the RoT
+    /// The chain of certificate that links the signing key to a PKI root
     #[clap(long)]
-    cert_chain: PathBuf,
+    helios_cert_chain: PathBuf,
+
+    /// Key used by the mock helios RoT to sign attestations
+    #[clap(long)]
+    helios_alias_key: PathBuf,
+
+    /// The chain of certificate that links the signing key to a PKI root
+    #[clap(long)]
+    oxide_cert_chain: PathBuf,
 
     /// The log returned by the mock platform RoT
     #[clap(long)]
-    log: PathBuf,
+    oxide_log: PathBuf,
 
     /// Key used by the mock platform RoT to sign attestations
     #[clap(long)]
-    signing_key: PathBuf,
+    oxide_alias_key: PathBuf,
 
     /// Measurement log for VmInstanceRot,
     #[clap(long)]
@@ -67,9 +76,18 @@ fn main() -> Result<()> {
         .filter_level(args.verbose.log_level_filter())
         .init();
 
-    let oxide_platform_rot = Box::new(
-        OxAttestMock::load(&args.cert_chain, &args.log, &args.signing_key)
-            .context("create OxAttestMock from artifacts")?,
+    let helios_rot = Box::new(
+        HeliosRotMock::load(&args.helios_cert_chain, &args.helios_alias_key)
+            .context("create HeliosRotMock from artifacts")?,
+    );
+
+    let oxide_rot = Box::new(
+        OxideRotMock::load(
+            &args.oxide_cert_chain,
+            &args.oxide_log,
+            &args.oxide_alias_key,
+        )
+        .context("create OxideRotMock from artifacts")?,
     );
 
     debug!("reading VmInstanceConf from file");
@@ -78,10 +96,10 @@ fn main() -> Result<()> {
     let instance_cfg: VmInstanceConf = serde_json::from_str(&instance_cfg)
         .context("parse JSON from mock cfg for instance RoT")?;
 
-    debug!("creating instance of VmInstanceAttestMock");
-    // instantiate an `AttestMock` w/ the Oxide platform RoT instance requested
+    debug!("creating instance of Rot");
+    // instantiate an `VmInstanceRot` w/ the Oxide RoT instance requested
     // by the caller & the config
-    let rot = VmInstanceRot::new(oxide_platform_rot);
+    let rot = VmInstanceRot::new(helios_rot, oxide_rot);
 
     match args.socket_type {
         SocketType::Unix { sock } => {

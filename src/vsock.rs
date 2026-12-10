@@ -11,11 +11,11 @@ use std::{
 use vsock::{VsockListener, VsockStream};
 
 use vm_attest::{
-    QualifyingData, Request, Response, VmInstanceAttestation,
-    VmInstanceAttester, VmInstanceConf, VmInstanceRot, VmInstanceRotError,
+    QualifyingData, Request, Response, VmInstanceAttester, VmInstanceConf,
+    VmInstanceRot, VmInstanceRotError, types_v1, types_v2,
 };
 
-use crate::MAX_LINE_LENGTH;
+use crate::{MAX_LINE_LENGTH, VmInstanceClient};
 
 /// This type mocks the JSON interface exposed by the VmInstanceRot over a
 /// VsockListener. It accepts the same JSON encoded
@@ -125,11 +125,36 @@ impl VmInstanceRotVsockServer {
 
                 let response = match request {
                     Request::Attest(q) => {
-                        debug!("qualifying data received: {q:?}");
+                        use tokio::runtime::Builder;
+
+                        debug!("Attest(qualifying_data) received: {q:?}");
+                        // but can we do this in more than one place?
+                        let rt = Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .unwrap();
+
                         // NOTE: We do not contribute to the `QualifyingData`
                         // here. The self.rot impl will handle this for us.
-                        match self.rot.attest(&self.conf, &q) {
+                        match rt.block_on(self.rot.attest(&self.conf, &q)) {
                             Ok(a) => Response::Attest(a),
+                            Err(e) => Response::Error(e.to_string()),
+                        }
+                    }
+                    Request::Attest2(q) => {
+                        use tokio::runtime::Builder;
+
+                        debug!("Attest2(qualifying_data) received: {q:?}");
+                        // but can we do this in more than one place?
+                        let rt = Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .unwrap();
+
+                        // NOTE: We do not contribute to the `QualifyingData`
+                        // here. The self.rot impl will handle this for us.
+                        match rt.block_on(self.rot.attest2(&self.conf, &q)) {
+                            Ok(a) => Response::Attest2(a),
                             Err(e) => Response::Error(e.to_string()),
                         }
                     }
@@ -167,6 +192,9 @@ pub enum VmInstanceRotVsockClientError {
     #[error("error deserializing a PlatformAttestation from JSON")]
     Deserialize(#[from] serde_json::Error),
 
+    #[error("Received unexpected Response variant: {0}")]
+    InvalidResponse(String),
+
     #[error("error from the underlying socket")]
     Socket(#[from] std::io::Error),
 
@@ -174,13 +202,13 @@ pub enum VmInstanceRotVsockClientError {
     VmInstanceRotError(String),
 }
 
-impl VmInstanceAttester for VmInstanceRotVsockClient {
+impl VmInstanceClient for VmInstanceRotVsockClient {
     type Error = VmInstanceRotVsockClientError;
 
     fn attest(
         &self,
         qualifying_data: &QualifyingData,
-    ) -> Result<VmInstanceAttestation, Self::Error> {
+    ) -> Result<types_v1::VmInstanceAttestation, Self::Error> {
         let request = Request::Attest(qualifying_data.clone());
         let mut request = serde_json::to_string(&request)?;
         request.push('\n');
@@ -200,6 +228,39 @@ impl VmInstanceAttester for VmInstanceRotVsockClient {
         let response: Response = serde_json::from_str(&response)?;
         match response {
             Response::Attest(a) => Ok(a),
+            Response::Attest2(_) => Err(Self::Error::InvalidResponse(
+                "Expected Response::Attest, got Response::Attest2".to_string(),
+            )),
+            Response::Error(e) => Err(Self::Error::VmInstanceRotError(e)),
+        }
+    }
+
+    fn attest2(
+        &self,
+        qdata: &QualifyingData,
+    ) -> Result<types_v2::VmInstanceAttestation, Self::Error> {
+        let request = Request::Attest2(qdata.clone());
+        let mut request = serde_json::to_string(&request)?;
+        request.push('\n');
+        let request = request;
+
+        debug!("writing request: {request}");
+        self.socket.borrow_mut().write_all(request.as_bytes())?;
+
+        let mut socket_mut = self.socket.borrow_mut();
+        let mut reader = BufReader::new(socket_mut.deref_mut());
+
+        let mut response = String::new();
+        reader.read_line(&mut response)?;
+
+        debug!("got response: {response}");
+        // map response message to Result
+        let response: Response = serde_json::from_str(&response)?;
+        match response {
+            Response::Attest(_) => Err(Self::Error::InvalidResponse(
+                "Expected Response::Attest2, got Response::Attest".to_string(),
+            )),
+            Response::Attest2(a) => Ok(a),
             Response::Error(e) => Err(Self::Error::VmInstanceRotError(e)),
         }
     }
